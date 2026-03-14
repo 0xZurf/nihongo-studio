@@ -847,16 +847,37 @@ function Player({ lesson, onBack }) {
   const [playing, setPlaying] = useState(false);
   const [disp, setDisp] = useState({ romaji: '', en: 'Press play to begin', mode: 'idle', speaker: null });
   const [done, setDone] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [prefetching, setPrefetching] = useState(true);
+  const [loaded, setLoaded] = useState(0);
+  const [total, setTotal] = useState(0);
   const audioRef = useRef(null);
 
-  // Prefetch first 8 TTS clips on mount so playback starts instantly
+  // Prefetch ALL unique TTS clips before enabling playback to prevent silent skips
   useEffect(() => {
-    const clips = queue.current.filter(s => s.tts).slice(0, 8);
-    if (!clips.length) return;
-    setLoading(true);
-    Promise.all(clips.map(s => fetchTTS(s.tts, s.voice, s.speakingRate, s.pitch).catch(() => null)))
-      .finally(() => setLoading(false));
+    const seen = new Set();
+    const clips = queue.current.filter(s => {
+      if (!s.tts) return false;
+      const key = `${s.voice}|${s.speakingRate}|${s.pitch}|${s.tts}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (!clips.length) { setPrefetching(false); return; }
+    setTotal(clips.length);
+    let done = 0;
+    const BATCH = 10;
+    async function run() {
+      for (let i = 0; i < clips.length; i += BATCH) {
+        const batch = clips.slice(i, i + BATCH);
+        await Promise.all(batch.map(s =>
+          fetchTTS(s.tts, s.voice, s.speakingRate, s.pitch)
+            .catch(() => null)
+            .then(() => { done++; setLoaded(c => c + 1); })
+        ));
+      }
+      setPrefetching(false);
+    }
+    run();
   }, []);
 
   useEffect(() => {
@@ -877,28 +898,19 @@ function Player({ lesson, onBack }) {
 
     if (s.tts) {
       let active = true;
-      const key = `${s.voice}|${s.speakingRate}|${s.pitch}|${s.tts}`;
-      if (!ttsCache.has(key)) setLoading(true);
-
       fetchTTS(s.tts, s.voice, s.speakingRate, s.pitch)
         .then(base64 => {
           if (!active) return;
-          setLoading(false);
           const audio = new Audio(`data:audio/mp3;base64,${base64}`);
           audioRef.current = audio;
           audio.onended = () => { if (active) setIdx(i => i + 1); };
           audio.onerror = () => { if (active) setIdx(i => i + 1); };
           audio.play().catch(() => { if (active) setIdx(i => i + 1); });
         })
-        .catch(() => {
-          if (!active) return;
-          setLoading(false);
-          setIdx(i => i + 1);
-        });
+        .catch(() => { if (active) setIdx(i => i + 1); });
 
       return () => {
         active = false;
-        setLoading(false);
         if (audioRef.current) { audioRef.current.pause(); audioRef.current.src = ''; audioRef.current = null; }
       };
     }
@@ -925,6 +937,18 @@ function Player({ lesson, onBack }) {
   const isChain = disp.mode === 'chain';
   const speakerLabel = disp.speaker === 'A' ? 'Speaker A — male' : disp.speaker === 'B' ? 'Speaker B — female' : null;
 
+  if (prefetching) {
+    return (
+      <div style={{ background: S.bg, minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '18px', padding: '40px 20px' }}>
+        <div style={{ fontSize: '10px', color: col, letterSpacing: '3px', fontFamily: 'monospace' }}>LOADING AUDIO</div>
+        <div style={{ width: '200px', height: '2px', background: S.bg3, borderRadius: '1px', overflow: 'hidden' }}>
+          <div style={{ height: '100%', width: total ? `${(loaded / total) * 100}%` : '0%', background: col, transition: 'width 0.3s' }} />
+        </div>
+        <div style={{ fontSize: '10px', color: S.muted, fontFamily: 'monospace' }}>{loaded} / {total}</div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ background: S.bg, minHeight: '100vh', display: 'flex', flexDirection: 'column', padding: '20px 20px 40px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '28px' }}>
@@ -932,9 +956,6 @@ function Player({ lesson, onBack }) {
         <div style={{ flex: 1, height: '2px', background: S.bg3, borderRadius: '1px', overflow: 'hidden' }}>
           <div style={{ height: '100%', width: `${progress * 100}%`, background: col, transition: 'width 0.4s' }} />
         </div>
-        {loading && (
-          <div style={{ fontSize: '9px', color: S.muted, letterSpacing: '2px', fontFamily: 'monospace', flexShrink: 0 }}>● audio</div>
-        )}
       </div>
       <div style={{ fontSize: '10px', color: col, letterSpacing: '3px', textTransform: 'uppercase', marginBottom: '4px', fontFamily: 'monospace' }}>{CAT[lesson.cat].label}</div>
       <div style={{ fontSize: '15px', color: S.text, fontFamily: 'monospace' }}>{lesson.title}</div>
