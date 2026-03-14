@@ -352,21 +352,12 @@ async function fetchTTS(text, voice, speakingRate, pitch) {
   const key = `${voice}|${speakingRate}|${pitch}|${text}`;
   if (ttsCache.has(key)) return ttsCache.get(key);
 
-  const apiKey = import.meta.env.VITE_GOOGLE_TTS_API_KEY;
-  const languageCode = voice.startsWith('ja') ? 'ja-JP' : 'en-US';
-
-  const resp = await fetch(
-    `https://texttospeech.googleapis.com/v1/text:synthesize?key=${apiKey}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        input: { text },
-        voice: { languageCode, name: voice },
-        audioConfig: { audioEncoding: 'MP3', speakingRate, pitch },
-      }),
-    }
-  );
+  // API key lives server-side in api/tts.js — never shipped to the browser
+  const resp = await fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice, speakingRate, pitch }),
+  });
 
   if (!resp.ok) throw new Error(`TTS ${resp.status}`);
   const { audioContent } = await resp.json();
