@@ -743,6 +743,21 @@ script:[
 // Cache keyed by voice+rate+pitch+text so identical phrases are never fetched twice per session.
 const ttsCache = new Map();
 
+// ─── WEB AUDIO ENGINE ─────────────────────────────────────────────────────────
+// Single AudioContext reused across all clips. Created on first user gesture.
+let audioCtx = null;
+function getCtx() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function b64ToArrayBuffer(b64) {
+  const bin = atob(b64);
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return buf.buffer;
+}
+
 async function fetchTTS(text, voice, speakingRate, pitch) {
   const key = `${voice}|${speakingRate}|${pitch}|${text}`;
   if (ttsCache.has(key)) return ttsCache.get(key);
@@ -850,7 +865,7 @@ function Player({ lesson, onBack }) {
   const [prefetching, setPrefetching] = useState(true);
   const [loaded, setLoaded] = useState(0);
   const [total, setTotal] = useState(0);
-  const audioRef = useRef(null);
+  const sourceRef = useRef(null);
 
   // Prefetch ALL unique TTS clips before enabling playback to prevent silent skips
   useEffect(() => {
@@ -898,20 +913,26 @@ function Player({ lesson, onBack }) {
 
     if (s.tts) {
       let active = true;
-      fetchTTS(s.tts, s.voice, s.speakingRate, s.pitch)
-        .then(base64 => {
+      (async () => {
+        try {
+          const base64 = await fetchTTS(s.tts, s.voice, s.speakingRate, s.pitch);
           if (!active) return;
-          const audio = new Audio(`data:audio/mp3;base64,${base64}`);
-          audioRef.current = audio;
-          audio.onended = () => { if (active) setIdx(i => i + 1); };
-          audio.onerror = () => { if (active) setIdx(i => i + 1); };
-          audio.play().catch(() => { if (active) setIdx(i => i + 1); });
-        })
-        .catch(() => { if (active) setIdx(i => i + 1); });
-
+          const ctx = getCtx();
+          const audioBuf = await ctx.decodeAudioData(b64ToArrayBuffer(base64));
+          if (!active) return;
+          const src = ctx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(ctx.destination);
+          sourceRef.current = src;
+          src.onended = () => { if (active) setIdx(i => i + 1); };
+          src.start();
+        } catch {
+          if (active) setIdx(i => i + 1);
+        }
+      })();
       return () => {
         active = false;
-        if (audioRef.current) { audioRef.current.pause(); audioRef.current.src = ''; audioRef.current = null; }
+        if (sourceRef.current) { try { sourceRef.current.stop(); } catch { /* already stopped */ } sourceRef.current = null; }
       };
     }
 
@@ -922,13 +943,13 @@ function Player({ lesson, onBack }) {
   }, [playing, idx]);
 
   function stopAudio() {
-    if (audioRef.current) { audioRef.current.pause(); audioRef.current.src = ''; audioRef.current = null; }
+    if (sourceRef.current) { try { sourceRef.current.stop(); } catch { /* already stopped */ } sourceRef.current = null; }
   }
 
   function togglePlay() {
     if (done) { setIdx(0); setDone(false); setDisp({ romaji: '', en: 'Press play to begin', mode: 'idle', speaker: null }); return; }
     if (playing) { stopAudio(); setPlaying(false); }
-    else setPlaying(true);
+    else { getCtx(); setPlaying(true); } // getCtx() during click gesture unlocks AudioContext
   }
 
   const progress = queue.current.length > 0 ? Math.min(idx / queue.current.length, 1) : 0;
